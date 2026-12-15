@@ -37,6 +37,7 @@
         panel.classList.toggle('active', on);
       }
       if (focus) tab.focus();
+      copyRequest++;
     };
     tabs.forEach((tab, i) => {
       tab.addEventListener('click', () => select(tab));
@@ -185,6 +186,19 @@
     return { ok: pa.ok && pb.ok, a: pa.value, b: pb.value };
   }
 
+  // 入力を変えたら、前の結果をコピーしたり別のタブに渡したりできないようにする
+  function setOutput(section, value = '') {
+    const id = section === 'encrypt' ? 'ciphertext' : 'plaintext-output';
+    copyRequest++;
+    $(id).value = value;
+    document.querySelector(`[data-target="${id}"]`).disabled = !value;
+    if (section === 'encrypt') $('encrypt-note').textContent = '';
+  }
+
+  function clearOutputs() {
+    for (const section of SECTIONS) setOutput(section);
+  }
+
   // a・b は暗号化タブと復号タブで同じ値にそろえる
   function syncKeys(from) {
     const to = from === 'encrypt' ? 'decrypt' : 'encrypt';
@@ -196,6 +210,7 @@
   }
 
   function setKeys(a, b) {
+    clearOutputs();
     for (const s of SECTIONS) {
       $(`a-${s}`).value = String(a);
       $(`b-${s}`).value = String(b);
@@ -210,7 +225,7 @@
     if (!keys.ok) return;
     const opts = optsOf('encrypt');
     const text = $('plaintext').value;
-    $('ciphertext').value = C.encrypt(text, keys.a, keys.b, opts);
+    setOutput('encrypt', C.encrypt(text, keys.a, keys.b, opts));
     $('encrypt-note').textContent = keys.invertible ? '' : t('note.notInjective');
     highlightRows($('mapping-encrypt'), C.letterSet(C.preprocess(text, opts)));
   }
@@ -219,7 +234,7 @@
     const keys = refreshDecrypt();
     if (!keys.ok || !keys.invertible) return;
     const out = C.decrypt($('ciphertext-input').value, keys.a, keys.b, optsOf('decrypt'));
-    $('plaintext-output').value = out;
+    setOutput('decrypt', out);
     highlightRows($('mapping-decrypt'), C.letterSet(out));
   }
 
@@ -254,7 +269,7 @@
     status.replaceChildren();
     box.replaceChildren();
     const r = state.crack;
-    if (!r) return;
+    if (!r) return renderCrackLinks();
     const top = Math.min(TOP, r.results.length);
     status.append(el('p', '', r.letters > r.scored
       ? t('crack.statusScored', { letters: fmt(r.letters), scored: fmt(r.scored), top })
@@ -355,6 +370,7 @@
     arrow.setAttribute('aria-hidden', 'true');
     row.append(name, ...letterField(`p${n}`, 'solve.plain', ''), arrow, ...letterField(`c${n}`, 'solve.cipher', ''));
     $('pairs').append(row);
+    clearPairs();
     updatePairButtons();
   }
 
@@ -362,6 +378,7 @@
     const rows = pairRows();
     if (rows.length <= MIN_PAIRS) return;
     rows[rows.length - 1].remove();
+    clearPairs();
     updatePairButtons();
   }
 
@@ -380,6 +397,11 @@
       $(`p${i + 1}`).value = p;
       $(`c${i + 1}`).value = c;
     });
+  }
+
+  function clearPairs() {
+    state.pairs = null;
+    renderPairs();
   }
 
   function solvePairs() {
@@ -460,6 +482,20 @@
   }
 
   // ===== 手で解く: 暗号文の欄（クリブと頻度の仮定で使う） =====
+  function clearCrib() {
+    state.crib = null;
+    state.cribText = '';
+    renderCrib();
+  }
+
+  function onSolveInput() {
+    clearCrib();
+    state.freq = null;
+    state.freqText = '';
+    renderFreq();
+    checkText('solve', $('solve-input'));
+  }
+
   function solveText() {
     const text = $('solve-input').value;
     if (!checkText('solve', $('solve-input'))) return null;
@@ -684,7 +720,13 @@
       input.spellcheck = false;
       if (className === 'letter-input') input.maxLength = 1;
       else input.inputMode = 'numeric';
-      input.addEventListener('input', () => onInput(input.value));
+      input.addEventListener('input', () => {
+        onInput(input.value);
+        if (state.quiz.results) {
+          state.quiz.results = null;
+          renderQuizResults();
+        }
+      });
       input.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') checkQuiz();
       });
@@ -842,12 +884,16 @@
     }, 3000);
   }
 
+  let copyRequest = 0;
   async function copyFrom(id) {
     const field = $(id);
+    if (!field.value) return;
+    const request = ++copyRequest;
     try {
       await navigator.clipboard.writeText(field.value);
-      toast(t('toast.copied'));
+      if (request === copyRequest) toast(t('toast.copied'));
     } catch {
+      if (request !== copyRequest) return;
       field.focus();
       field.select();
       toast(t('toast.copyFailed'));
@@ -858,6 +904,7 @@
   function renderAll() {
     I18n.applyStaticText();
     // 前の言語の知らせは閉じる
+    copyRequest++;
     $('toast').hidden = true;
     $('toast').textContent = '';
     globalThis.AffineTheme.refresh($('btn-theme'));
@@ -885,24 +932,40 @@
       renderAll();
     });
 
+    clearOutputs();
     for (const s of SECTIONS) {
-      for (const k of ['a', 'b']) $(`${k}-${s}`).addEventListener('input', () => syncKeys(s));
+      for (const k of ['a', 'b']) $(`${k}-${s}`).addEventListener('input', () => {
+        clearOutputs();
+        syncKeys(s);
+      });
+      for (const option of ['spaces', 'symbols']) $(`strip-${option}-${s}`).addEventListener('change', () => {
+        setOutput(s);
+        highlightRows($(`mapping-${s}`), new Set());
+      });
     }
     $('plaintext').addEventListener('input', () => {
+      setOutput('encrypt');
       const keys = refreshEncrypt();
       const m = lastLetterIndex($('plaintext').value);
       if (keys.ok && m !== null) pulseRow($('mapping-encrypt'), m);
     });
     $('ciphertext-input').addEventListener('input', () => {
+      setOutput('decrypt');
       const keys = refreshDecrypt();
       const c = lastLetterIndex($('ciphertext-input').value);
       if (keys.ok && keys.invertible && c !== null) pulseRow($('mapping-decrypt'), C.decryptMap(keys.a, keys.b)[c]);
     });
-    $('crack-input').addEventListener('input', refreshCrack);
+    $('crack-input').addEventListener('input', () => {
+      state.crack = null;
+      state.crackText = '';
+      renderCrack();
+      refreshCrack();
+    });
     $('encrypt-btn').addEventListener('click', encrypt);
     $('decrypt-btn').addEventListener('click', decrypt);
     $('crack-btn').addEventListener('click', crack);
     $('solve-btn').addEventListener('click', solvePairs);
+    $('pairs').addEventListener('input', clearPairs);
     for (const id of ['p1', 'c1', 'p2', 'c2']) $(id).addEventListener('keydown', (e) => {
       if (e.key === 'Enter') solvePairs();
     });
@@ -913,14 +976,15 @@
     $('remove-pair').addEventListener('click', removePairRow);
     updatePairButtons();
     $('crib-btn').addEventListener('click', crib);
+    $('crib-word').addEventListener('input', clearCrib);
     $('crib-word').addEventListener('keydown', (e) => {
       if (e.key === 'Enter') crib();
     });
     $('freq-btn').addEventListener('click', frequency);
-    $('solve-input').addEventListener('input', () => checkText('solve', $('solve-input')));
+    $('solve-input').addEventListener('input', onSolveInput);
     $('solve-from-crack').addEventListener('click', () => {
       $('solve-input').value = $('crack-input').value;
-      checkText('solve', $('solve-input'));
+      onSolveInput();
     });
     $('quiz-load').addEventListener('click', () => loadQuiz($('quiz-seed').value));
     $('quiz-seed').addEventListener('keydown', (e) => {
@@ -944,6 +1008,7 @@
         return;
       }
       $('ciphertext-input').value = $('ciphertext').value;
+      setOutput('decrypt');
       syncKeys('encrypt');
       toast(t('toast.synced'));
     });
